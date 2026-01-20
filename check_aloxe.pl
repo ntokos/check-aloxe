@@ -17,6 +17,8 @@
 # - crystal topology info for a given PBX
 #
 # Changes:
+# v.2.2 (06.02.2025, Mattanja D. Heck):
+#  - Add some more ok coupler types
 # v.2.1:
 #  - added ability to provide telnet credentials through command line
 #  - fixed parsing output of link channel states to accomodate differences in OXE versions
@@ -42,7 +44,7 @@ use Net::Telnet ();
 
 use vars qw($VERSION $PROGNAME $verbose $timeout);
 
-$VERSION = '2.1';
+$VERSION = '2.2';
 
 use File::Basename;
 $PROGNAME = basename($0);
@@ -273,7 +275,9 @@ sub check_couplers {
 
       my $coupler_name = $plugin->opts->crystal . "-" . $f[2] . '-' .  $f[3];
    
-      if (index($f[4], "IN SERVICE") >= 0) {
+      if ((index($f[4], "IN SERVICE") >= 0) ||
+          (index($f[4], "CALL SERVER") >= 0) ||
+          (index($f[4], "PCS") >= 0)) {
          printf("OK\n") if $plugin->opts->verbose;
 
          $plugin->add_message(OK, "");
