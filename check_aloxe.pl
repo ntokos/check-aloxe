@@ -1,6 +1,6 @@
 #!/usr/bin/perl
 
-###  check_aloxe.pl, version: 2.1, 19 Oct 2020
+###  check_aloxe.pl, version: 2.3, 20 Jan 2026
 # 
 # Copyright: C. Ntokos, UoI NOC, Greece
 #
@@ -17,7 +17,9 @@
 # - crystal topology info for a given PBX
 #
 # Changes:
-# v.2.2 (06.02.2025, Mattanja D. Heck):
+# v.2.3 (20 Jan 2026, Mattanja D. Heck):
+#  - Add support for connecting via SSH
+# v.2.2 (06 Feb 2025, Mattanja D. Heck):
 #  - Add some more ok coupler types
 # v.2.1:
 #  - added ability to provide telnet credentials through command line
@@ -40,11 +42,10 @@ my $TELNET_USER = 'mtcl';
 my $TELNET_PASS = 'mtcl';
 
 use Monitoring::Plugin;
-use Net::Telnet ();
 
 use vars qw($VERSION $PROGNAME $verbose $timeout);
 
-$VERSION = '2.2';
+$VERSION = '2.3';
 
 use File::Basename;
 $PROGNAME = basename($0);
@@ -121,6 +122,14 @@ $plugin->add_arg(
            spec => 'password|p=s',
            help => $help_txt,
            required => 0
+);
+
+$help_txt = "--ssh
+   Use SSH instead of Telnet (Required since R101.1)";
+
+$plugin->add_arg(
+           spec => 'ssh',
+           help => $help_txt
 );
 
 $help_txt = "-m, --mode STRING
@@ -638,51 +647,71 @@ if ($plugin->opts->verbose) {
    printf("\n");
 }
 
-# Open telnet session
-my $telnet = new Net::Telnet(
-                Timeout => $plugin->opts->timeout < 4 ? 3 : $plugin->opts->timeout - 2,
-                Errmode => 'return',
-                Prompt => '/\(\d+\).+> $/'
-);
-
-printf("Connecting to host %s\n", $plugin->opts->host) if $plugin->opts->verbose;
-if (! $telnet->open($plugin->opts->host)) {
-   $plugin->plugin_die("Can't connect to host " . $plugin->opts->host . ", " . $telnet->errmsg);
-}
-
-printf("Login to host %s\n", $plugin->opts->host) if $plugin->opts->verbose;
-if (! $telnet->login($TELNET_USER, $TELNET_PASS)) {
-   $plugin->plugin_die("Can't login to host " . $plugin->opts->host . ", " . $telnet->errmsg);
-}
-
 # Issue appropriate command to PBX
-my $tool_cmd = "";
+my $tool_cmd = "/DHS3bin/oneshot/mtcl/tool ";
 if ($plugin->opts->mode eq "coupler") {
-   $tool_cmd = "config " . $plugin->opts->crystal;
+   $tool_cmd .= "config " . $plugin->opts->crystal;
    $tool_cmd .= " " . $plugin->opts->coupler if defined($plugin->opts->coupler);
 }
 elsif ($plugin->opts->mode eq "terminal") {
-   $tool_cmd = "listerm";
+   $tool_cmd .= "listerm";
    $tool_cmd .= " " . $plugin->opts->crystal if defined($plugin->opts->crystal);
 }
 elsif ($plugin->opts->mode eq "link") {
-   $tool_cmd = "trkstat " . $plugin->opts->crystal . " " . $plugin->opts->coupler;
+   $tool_cmd .= "trkstat " . $plugin->opts->crystal . " " . $plugin->opts->coupler;
 }
 elsif ($plugin->opts->mode eq "trunk") {
-   $tool_cmd = "trkstat " . $plugin->opts->trkgroup;
+   $tool_cmd .= "trkstat " . $plugin->opts->trkgroup;
 }
 elsif ($plugin->opts->mode eq "appid") {
-   $tool_cmd = "appli_identication";
+   $tool_cmd .= "appli_identication";
 }
 
-printf("Sending command %s to host %s\n", $tool_cmd, $plugin->opts->host) if $plugin->opts->verbose;
-my @outp = $telnet->cmd($tool_cmd);
+# Open telnet session
+my @outp;
+if (! defined ($plugin->opts->ssh)) {
+   printf("Using Telnet for connection to %s\n", $plugin->opts->host) if $plugin->opts->verbose;
+   require Net::Telnet;
+   my $telnet = new Net::Telnet(
+                Timeout => $plugin->opts->timeout < 4 ? 3 : $plugin->opts->timeout - 2,
+                Errmode => 'return',
+                Prompt => '/\(\d+\).+> $/'
+   );
 
-if ($#outp < 1) {
-   $plugin->plugin_die("Error issuing cmd " . $tool_cmd . " to host " . $plugin->opts->host . ", " . $telnet->errmsg);
+   printf("Connecting to host %s\n", $plugin->opts->host) if $plugin->opts->verbose;
+   if (! $telnet->open($plugin->opts->host)) {
+      $plugin->plugin_die("Can't connect to host " . $plugin->opts->host . ", " . $telnet->errmsg);
+   }
+
+   printf("Login to host %s\n", $plugin->opts->host) if $plugin->opts->verbose;
+   if (! $telnet->login($TELNET_USER, $TELNET_PASS)) {
+      $plugin->plugin_die("Can't login to host " . $plugin->opts->host . ", " . $telnet->errmsg);
+   }
+
+   printf("Sending command %s to host %s\n", $tool_cmd, $plugin->opts->host) if $plugin->opts->verbose;
+   @outp = $telnet->cmd($tool_cmd);
+   
+   close($telnet);
+   
+   if ($#outp < 1) {
+      $plugin->plugin_die("Error issuing cmd " . $tool_cmd . " to host " . $plugin->opts->host . ", " . $telnet->errmsg);
+   }
+
+} else {
+   printf("Using SSH for connection to %s\n", $plugin->opts->host) if $plugin->opts->verbose;
+   require Net::OpenSSH;
+   my $ssh = Net::OpenSSH->new($plugin->opts->host, batch_mode => 1, master_opts => [-o => 'LogLevel=ERROR', '-q'], user => $TELNET_USER, password => $TELNET_PASS, vars => { TERM => "xterm"});
+   if ($ssh->error) {
+      $plugin->plugin_die("Error connecting (+ login) to host " . $plugin->opts->host . ", " . $ssh->error);
+   }
+
+   printf("Sending command %s to host %s\n", $tool_cmd, $plugin->opts->host) if $plugin->opts->verbose;
+   @outp = $ssh->capture({stdin_discard => 1, stderr_to_stdout => 1,}, $tool_cmd);
+
+   if ($ssh->error) {
+      $plugin->plugin_die("Error issuing cmd " . $tool_cmd . " to host " . $plugin->opts->host . ", " . $ssh->error);
+   }
 }
-
-close($telnet);
 
 
 my ($code, $message, $perf_output) = (undef, undef, undef);
